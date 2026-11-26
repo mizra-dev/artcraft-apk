@@ -127,8 +127,19 @@ jobs:
               png: 'image/png',
               jpg: 'image/jpeg',
               jpeg: 'image/jpeg',
-              webp: 'image/webp'
+              webp: 'image/webp',
+              psd: 'image/vnd.adobe.photoshop',
+              psb: 'image/vnd.adobe.photoshop',
+              pcraft: 'application/octet-stream'
             };
+
+            function isProjectFile(name, mime) {
+              var n = String(name || '').toLowerCase();
+              var m = String(mime || '').toLowerCase();
+              if (/\.(pcraft|psd|psb)$/.test(n)) return true;
+              if (m.indexOf('photoshop') !== -1 || m.indexOf('pcraft') !== -1) return true;
+              return false;
+            }
 
             function guessMime(name, fallback) {
               if (fallback && fallback !== 'application/octet-stream') return fallback;
@@ -161,9 +172,11 @@ jobs:
               }
               var mime = guessMime(name, blob.type);
               var finalName = ensureName(name, mime);
+              var proj = isProjectFile(finalName, mime);
+              var isAuto = proj && !!window.__autosaving;
               blobToB64(blob, function (data) {
                 if (window.AndroidSaver) {
-                  window.AndroidSaver.save(finalName, mime, data, !!window.__autosaving);
+                  window.AndroidSaver.save(finalName, mime, data, isAuto, proj);
                 }
               });
             }
@@ -178,7 +191,7 @@ jobs:
                 if (window.AndroidSaver && window.AndroidSaver.shareFile) {
                   window.AndroidSaver.shareFile(finalName, mime, data, title || '');
                 } else if (window.AndroidSaver) {
-                  window.AndroidSaver.save(finalName, mime, data, false);
+                  window.AndroidSaver.save(finalName, mime, data, false, false);
                 }
               });
             }
@@ -256,10 +269,13 @@ jobs:
                 var body = parts.slice(1).join(',');
                 var mimeMatch = /^data:([^;,]+)/i.exec(meta);
                 var mime = guessMime(name, mimeMatch ? mimeMatch[1] : 'text/plain');
+                var finalName = ensureName(name, mime);
+                var proj = isProjectFile(finalName, mime);
+                var isAuto = proj && !!window.__autosaving;
                 var isB64 = /;base64/i.test(meta);
-                var b64 = isB64 ? body : btoa(unescape( decodeURIComponent(body) ));
+                var b64 = isB64 ? body : btoa(unescape(decodeURIComponent(body)));
                 if (window.AndroidSaver) {
-                  window.AndroidSaver.save(ensureName(name, mime), mime, b64, !!window.__autosaving);
+                  window.AndroidSaver.save(finalName, mime, b64, isAuto, proj);
                 }
                 return;
               }
@@ -740,6 +756,7 @@ jobs:
             private String saveName = "";
             private String saveMime = "";
             private byte[] saveBytes = null;
+            private boolean saveIsProject = true;
             private SharedPreferences prefs;
 
             @Override
@@ -786,12 +803,14 @@ jobs:
                 try {
                   writeTo(uri, saveBytes);
                   persist(uri);
-                  linkedUri = uri;
-                  linkedWebName = saveName;
-                  userSavedOnce = true;
-                  lastHash = hash(saveBytes);
                   String shown = queryName(uri);
                   remember(shown, uri);
+                  if (saveIsProject) {
+                    linkedUri = uri;
+                    linkedWebName = saveName;
+                    userSavedOnce = true;
+                    lastHash = hash(saveBytes);
+                  }
                   toast("Saved: " + shown);
                 } catch (Exception e) {
                   toast("Save failed: " + e.getMessage());
@@ -872,6 +891,13 @@ jobs:
               out.close();
             }
 
+            private boolean isProjectNameOrMime(String name, String mime) {
+              String n = name == null ? "" : name.toLowerCase();
+              String m = mime == null ? "" : mime.toLowerCase();
+              return n.endsWith(".pcraft") || n.endsWith(".psd") || n.endsWith(".psb")
+                || m.contains("photoshop") || m.contains("pcraft");
+            }
+
             private boolean loadUri(Uri uri) {
               try {
                 String name = queryName(uri);
@@ -885,10 +911,13 @@ jobs:
                 pData = Base64.encodeToString(buf.toByteArray(), Base64.NO_WRAP);
                 pMime = (mime == null) ? "application/octet-stream" : mime;
                 pName = name;
-                linkedUri = uri;
-                linkedWebName = name;
-                userSavedOnce = false;
-                lastHash = "";
+                boolean proj = isProjectNameOrMime(name, pMime);
+                if (proj) {
+                  linkedUri = uri;
+                  linkedWebName = name;
+                  userSavedOnce = false;
+                  lastHash = "";
+                }
                 if (persist(uri)) remember(name, uri);
                 return true;
               } catch (Exception e) {
@@ -897,7 +926,23 @@ jobs:
               }
             }
 
-            private void doSave(String name, String mime, byte[] data, boolean auto) {
+            private void doSave(String name, String mime, byte[] data, boolean auto, boolean isProject) {
+              boolean proj = isProject || isProjectNameOrMime(name, mime);
+              if (!proj) {
+                if (auto) return;
+                saveName = name;
+                saveMime = mime;
+                saveBytes = data;
+                saveIsProject = false;
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType(mime != null && !mime.isEmpty() ? mime : "*/*");
+                i.putExtra(Intent.EXTRA_TITLE, name);
+                i.addFlags(RW | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                startActivityForResult(i, REQ_CREATE);
+                return;
+              }
+
               String h = hash(data);
               if (!forcePicker && linkedUri != null && name.equals(linkedWebName)) {
                 if (auto && h.equals(lastHash)) return;
@@ -912,7 +957,7 @@ jobs:
                 } catch (Exception e) {
                   linkedUri = null;
                   if (auto) return;
-                  toast("Cannot write to the original file. Choose where to save.");
+                  toast("Cannot write to the original project file. Choose where to save.");
                 }
               }
               if (auto) return;
@@ -920,6 +965,7 @@ jobs:
               saveName = name;
               saveMime = mime;
               saveBytes = data;
+              saveIsProject = true;
               Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
               i.addCategory(Intent.CATEGORY_OPENABLE);
               i.setType(mime != null && !mime.isEmpty() ? mime : "*/*");
@@ -945,7 +991,7 @@ jobs:
                 startActivity(Intent.createChooser(i, "Share " + name));
               } catch (Exception e) {
                 toast("Share failed, saving instead: " + e.getMessage());
-                doSave(name, mime, data, false);
+                doSave(name, mime, data, false, false);
               }
             }
 
@@ -1127,7 +1173,17 @@ jobs:
                 final String n = name.replace("/", "_").replace("\\", "_");
                 final String m = mime;
                 final boolean a = auto;
-                runOnUiThread(() -> doSave(n, m, data, a));
+                runOnUiThread(() -> doSave(n, m, data, a, isProjectNameOrMime(n, m)));
+              }
+
+              @JavascriptInterface
+              public void save(String name, String mime, String b64, boolean auto, boolean isProject) {
+                final byte[] data = Base64.decode(b64, Base64.DEFAULT);
+                final String n = name.replace("/", "_").replace("\\", "_");
+                final String m = mime;
+                final boolean a = auto;
+                final boolean p = isProject;
+                runOnUiThread(() -> doSave(n, m, data, a, p));
               }
 
               @JavascriptInterface
